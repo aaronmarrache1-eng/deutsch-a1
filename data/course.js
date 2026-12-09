@@ -14,3 +14,13 @@
 window.COURSE = { days: [], chapters: {}, verbs: [] };
 COURSE.addChapter = function (n, info) { COURSE.chapters[n] = info; };
 COURSE.addDay = function (d) { COURSE.days.push(d); };
+/* Append extra lesson text / cards / exercises / speaking to an existing day (see extras.js). */
+COURSE.extend = function (n, add) {
+  const d = COURSE.days.find(x => x.n === n); if (!d) return;
+  const key = l => l.split('|')[0].trim();
+  const known = new Set(); COURSE.days.forEach(x => (x.cards || []).forEach(l => known.add(key(l))));
+  if (add.learn) d.learn = (d.learn || '') + '\n' + add.learn;
+  if (add.cards) d.cards = (d.cards || []).concat(add.cards.filter(l => !known.has(key(l))));
+  if (add.ex) d.ex = (d.ex || []).concat(add.ex);
+  if (add.speak) d.speak = (d.speak || []).concat(add.speak);
+};

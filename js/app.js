@@ -160,6 +160,12 @@ function exercisesFor(d) {
     const rnd = seeded(d.n * 7919);
     const pool = DAYS.filter(x => d.pull.chs.includes(x.ch) && x.n < d.n && x.type !== 'review').flatMap(dayEx).filter(e => e.t !== 'x');
     list = list.concat(shuffle(pool, rnd).slice(0, d.pull.count));
+  } else if (!d.type && d.n >= 4) { // normal days: 4 recap questions from earlier days (old mistakes first), so grammar never fades
+    const rnd = seeded(d.n * 104729);
+    const pool = DAYS.filter(x => x.n < d.n && !x.type).flatMap(dayEx).filter(e => e.t !== 'x');
+    const missed = shuffle(pool.filter(e => S.mistakes[e.id]), rnd).slice(0, 2);
+    const rest = shuffle(pool.filter(e => !missed.includes(e)), rnd).slice(0, 4 - missed.length);
+    list = list.concat(missed, rest).map(e => e.recap || e.id.startsWith(`d${d.n}-`) ? e : Object.assign({}, e, { recap: +e.id.slice(1).split('-')[0] }));
   }
   return list;
 }
@@ -186,37 +192,43 @@ function runQuiz(opts) {
   const queue = opts.items.slice();
   const total = queue.length;
   let done = 0, right = 0, firstTry = new Set(), wrongIds = [];
+  const M = opts.mastery || 0; let streak = 0, bonus = 0, bonusCap = 25; // "N in a row" mastery challenge
   const v = $('#view');
   function finish() {
     const pct = total ? Math.round(right / total * 100) : 100;
     const res = { right, total, pct, wrongIds };
     if (opts.onFinish) opts.onFinish(res);
     v.innerHTML = `<div class="card center"><div class="big-emoji">${pct >= 90 ? '🏆' : pct >= 70 ? '💪' : pct >= 50 ? '🙂' : '🌱'}</div>
-      <h1>${right} / ${total} first try</h1><p class="sub">${pct}% — ${pct >= 90 ? 'Ausgezeichnet! (excellent)' : pct >= 70 ? 'Sehr gut! Keep it up.' : pct >= 50 ? 'Gut! The mistakes go into your mistake bank for later.' : 'That was hard — totally normal. Re-read the lesson and try the mistake bank later.'}</p>
+      <h1>${right} / ${total} first try</h1>${M ? `<p class="pill ${streak >= M ? 'g' : ''}" style="font-size:14px">${streak >= M ? `🎯 ${M} in a row — you've got it!` : `🎯 Best effort — come back to it later`}${bonus ? ` · ${bonus} extra questions` : ''}</p>` : ''}<p class="sub">${pct}% — ${pct >= 90 ? 'Ausgezeichnet! (excellent)' : pct >= 70 ? 'Sehr gut! Keep it up.' : pct >= 50 ? 'Gut! The mistakes go into your mistake bank for later.' : 'That was hard — totally normal. Re-read the lesson and try the mistake bank later.'}</p>
       <button class="btn wide" id="qback">${opts.backLabel || 'Continue'}</button></div>`;
     $('#qback').onclick = () => go(opts.back || '#today');
   }
   function next() {
+    if (!queue.length && M && streak < M && bonus < bonusCap && opts.refill) {
+      const pool = shuffle(opts.refill().filter(e => e.t !== 'x'));
+      pool.slice(0, M).forEach(e => queue.push(Object.assign({}, e, { bonus: true })));
+    }
     if (!queue.length) return finish();
     const it = queue.shift();
-    const isRetry = firstTry.has(it.id);
+    if (it.bonus) bonus++;
+    const isRetry = !it.bonus && firstTry.has(it.id);
     firstTry.add(it.id);
     v.innerHTML = `<button class="back" id="qx">✕ Quit</button>
-      <div class="quiz"><div class="prog"><div class="bar"><i style="width:${done / total * 100}%"></i></div><span class="small muted">${done}/${total}</span></div>
-      <div class="card" id="qcard"><div class="qtype">${isRetry ? '🔁 Try again · ' : ''}${TYPE_LABEL[it.t] || ''}</div><div id="qbody"></div><div id="qfb"></div><div class="actions" id="qact"></div></div></div>`;
+      <div class="quiz"><div class="prog"><div class="bar"><i style="width:${done / total * 100}%"></i></div><span class="small muted">${done}/${total}</span>${M ? `<span class="pill ${streak >= M ? 'g' : ''}" title="answers right in a row">🔥 ${Math.min(streak, M)}/${M} in a row</span>` : ''}</div>
+      <div class="card" id="qcard"><div class="qtype">${it.bonus ? `🎯 Extra practice — get ${M} in a row · ` : ''}${isRetry ? '🔁 Try again · ' : ''}${it.recap ? `🧠 Recap from Day ${it.recap} · ` : ''}${TYPE_LABEL[it.t] || ''}</div><div id="qbody"></div><div id="qfb"></div><div class="actions" id="qact"></div></div></div>`;
     $('#qx').onclick = () => { if (confirm('Quit this exercise set? Progress in this set is lost.')) go(opts.back || '#today'); };
     const body = $('#qbody'), act = $('#qact'), fbEl = $('#qfb');
     let answered = false;
     const feedback = (ok, correctHtml, note) => {
       answered = true;
-      if (!isRetry) { if (ok) right++; else wrongIds.push(it.id); }
+      streak = ok ? streak + 1 : 0;
+      if (!isRetry && !it.bonus) { if (ok) right++; else wrongIds.push(it.id); }
       if (opts.onAnswer) opts.onAnswer(it, ok, isRetry);
-      if (ok) done += isRetry ? 0 : 1;
-      if (!ok) { if (!isRetry) done++; queue.push(it); }
+      if (!it.bonus) { if (ok) done += isRetry ? 0 : 1; if (!ok) { if (!isRetry) done++; queue.push(it); } }
       logToday('ex'); if (ok) logToday('exOk');
       fbEl.innerHTML = `<div class="fb ${ok ? (note ? 'meh' : 'ok') : 'no'}"><b>${ok ? (['Richtig! ✅', 'Super! ✅', 'Genau! ✅', 'Perfekt! ✅'][Math.floor(Math.random() * 4)]) : 'Not quite ❌'}</b>
         ${note ? `<div>${note}</div>` : ''}${!ok && correctHtml ? `<div>Correct answer: <b>${correctHtml}</b></div>` : ''}${it.why ? `<div style="margin-top:6px">💡 ${inline(it.why)}</div>` : ''}
-        ${!ok ? '<div class="small" style="margin-top:6px;opacity:.8">You\'ll get this one again at the end.</div>' : ''}</div>`;
+        ${!ok && !it.bonus ? '<div class="small" style="margin-top:6px;opacity:.8">You\'ll get this one again at the end.</div>' : ''}${!ok && M ? `<div class="small" style="margin-top:4px;opacity:.8">Streak back to 0 — you need ${M} right in a row.</div>` : ''}</div>`;
       act.innerHTML = `<button class="btn wide ${ok ? 'green' : ''}" id="qnext">Continue ↵</button>`;
       $('#qnext').onclick = next; $('#qnext').focus();
       $$('input', body).forEach(x => x.disabled = true);
@@ -362,7 +374,7 @@ function runCards({ list, title, back, onFinish, learn }) {
         }
       }
       inp && (inp.disabled = true);
-      $('#fback').innerHTML = `<div class="back">${inline('{{' + de + '}}')}</div>${ci.note ? `<div class="note">${inline(ci.note)}</div>` : ''}
+      $('#fback').innerHTML = `<div class="back ${gcls(de, ci.en)}">${inline('{{' + de + '}}')}</div>${ci.note ? `<div class="note">${inline(ci.note)}</div>` : ''}
         ${res ? `<div class="fb ${res.ok ? (res.note ? 'meh' : 'ok') : 'no'}" style="margin-top:10px">${res.ok ? (res.note || 'Richtig! ✅') : res.article ? 'Right word, wrong article! The article is part of the word.' : 'You wrote: ' + esc(inp.value)}</div>` : ''}`;
       say(de);
       if (learn) {
@@ -410,6 +422,87 @@ function markStep(n, k) {
   save();
 }
 
+/* ---------------- gender colours (der blue · die red · das green) ---------------- */
+function gcls(de, en) {
+  const m = /^(der|die|das) [A-ZÄÖÜ]/.exec(de); if (!m || / \/ /.test(de)) return '';
+  if (m[1] === 'die' && /\bpl\b|plural|\(pl/i.test(en || '')) return 'gp';
+  return { der: 'gm', die: 'gf', das: 'gn' }[m[1]];
+}
+
+/* ---------------- lessons with "Your turn" checks after each section ---------------- */
+let TRY = [];
+function lessonWithTries(d) {
+  TRY = [];
+  const parts = String(d.learn || '').split(/\n(?=\s*## )/).filter(p => p.trim());
+  const pool = dayEx(d).filter(e => ['f', 'a', 'm'].includes(e.t) && !(e.t === 'm' && e.o.join('').length > 160));
+  const total = Math.min(pool.length, Math.max(4, parts.length * 2), 10);
+  const per = parts.length ? Math.ceil(total / parts.length) : 0;
+  let k = 0, out = '';
+  parts.forEach((p, i) => {
+    out += `<div class="card lesson">${md(p)}</div>`;
+    const take = pool.slice(k, Math.min(total, k + per)); k += take.length;
+    if (take.length) out += `<div class="card trybox"><div class="tryh">✏️ Your turn <span class="muted small">— check yourself before you read on</span></div>${take.map(tryHtml).join('')}</div>`;
+  });
+  return out;
+}
+function tryHtml(e) {
+  const i = TRY.push(e) - 1;
+  if (e.t === 'a') return `<div class="try" data-i="${i}"><div class="q"><b>___ ${esc(e.q)}</b></div><div class="artb">${['der', 'die', 'das'].map(a => `<button data-v="${a}" class="${{ der: 'gm', die: 'gf', das: 'gn' }[a]}">${a}</button>`).join('')}</div><div class="tfb"></div></div>`;
+  if (e.t === 'm') return `<div class="try" data-i="${i}"><div class="q">${inline(e.q)}</div><div class="artb">${shuffle(e.o.map((x, k) => k)).map(k => `<button data-k="${k}">${inline(e.o[k])}</button>`).join('')}</div><div class="tfb"></div></div>`;
+  let bi = 0;
+  return `<div class="try" data-i="${i}"><div class="q">${inline(e.q).replace(/___/g, () => `<input class="blank" data-b="${bi++}" autocomplete="off" autocapitalize="off" spellcheck="false" size="7">`)} <button class="btn sm tchk">Check</button></div><div class="tfb"></div></div>`;
+}
+function wireTries(root) {
+  $$('.try', root).forEach(el => {
+    const e = TRY[+el.dataset.i], fb = $('.tfb', el); let done = false;
+    const show = (ok, right, note) => {
+      done = true; logToday('ex'); ok && logToday('exOk');
+      fb.innerHTML = `<div class="fb ${ok ? (note ? 'meh' : 'ok') : 'no'}">${ok ? (note || 'Richtig! ✅') : '❌ Correct: <b>' + right + '</b>'}${e.why ? `<div class="small" style="margin-top:4px">${inline(e.why)}</div>` : ''}</div>`;
+    };
+    if (e.t === 'a') $$('[data-v]', el).forEach(b => b.onclick = () => { if (done) return; const ok = b.dataset.v === e.a; b.classList.add(ok ? 'ok' : 'no'); show(ok, esc(e.a + ' ' + e.q)); say(e.a + ' ' + e.q); });
+    else if (e.t === 'm') $$('[data-k]', el).forEach(b => b.onclick = () => { if (done) return; const ok = +b.dataset.k === e.right; b.classList.add(ok ? 'ok' : 'no'); $(`[data-k="${e.right}"]`, el).classList.add('ok'); show(ok, inline(e.o[e.right])); });
+    else {
+      const fn = () => {
+        if (done) return; let all = true, notes = [];
+        $$('input.blank', el).forEach((inp, k) => { const r = check(inp.value, e.a[k] || ['']); inp.classList.add(r.ok ? 'ok' : 'no'); inp.disabled = true; if (!r.ok) all = false; if (r.note) notes.push(r.note); });
+        const full = e.q.replace(/___/g, (() => { let k = 0; return () => e.a[k++][0]; })()).replace(/\s*\([^)]*\)\s*$/, '').replace(/\s+([.,!?])/g, '$1');
+        show(all, inline(full), notes[0]); say(full);
+      };
+      $('.tchk', el).onclick = fn;
+      $$('input.blank', el).forEach(inp => inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); fn(); } }));
+    }
+  });
+}
+
+/* ---------------- pace & catch-up ---------------- */
+function pace() {
+  const doneN = DAYS.filter(d => isDone(d.n)).length, left = TOTAL - doneN;
+  const daysLeft = Math.max(0, diffDays(today(), END()) + 1); // calendar days incl. today
+  const doneToday = DAYS.filter(d => S.days[d.n] && S.days[d.n].done === today()).length;
+  const should = Math.min(TOTAL, Math.max(0, diffDays(S.start, today()) + 1)); // lessons that should be done by tonight
+  const behind = Math.max(0, should - doneN), ahead = Math.max(0, doneN - should);
+  // catch-up: spread the missed lessons as one extra lesson per day
+  const capacity = Math.max(0, daysLeft - Math.min(1, doneToday)); // one lesson per remaining day
+  const doubleDays = Math.max(0, left - capacity);
+  const plan = []; let nxt = currentDay(), extra = doubleDays;
+  for (let i = 0; extra > 0 && i < Math.max(1, daysLeft) && nxt <= TOTAL; i++) {
+    const cnt = (i === 0 && doneToday ? 0 : 1) + 1; extra--;
+    const ds = []; for (let k = 0; k < cnt && nxt <= TOTAL; k++) ds.push(nxt++);
+    plan.push({ date: addDays(today(), i), days: ds });
+  }
+  const last7 = Object.values(S.days).filter(x => x.done && diffDays(x.done, today()) < 7).length;
+  const finish = last7 && left ? addDays(today(), Math.ceil(left / (last7 / 7)) - 1) : null;
+  return { doneN, left, daysLeft, should, behind, ahead, plan, doubleDays, finish, doneToday };
+}
+function catchUpHtml(p) {
+  if (!p.doubleDays) return '';
+  const imp = p.left > p.daysLeft * 2;
+  return `<div class="card catch"><h3 style="margin-top:0">🧯 Catch-up plan</h3>
+    <p class="small">You missed ${p.doubleDays} day${p.doubleDays > 1 ? 's' : ''}. No stress — do <b>one extra lesson</b> on the next ${p.doubleDays} day${p.doubleDays > 1 ? 's' : ''} (about 50 min instead of 30; the flashcard review only once). Then you're back on track for ${nice(END())}.</p>
+    ${p.plan.map(x => `<div class="wl"><span><b>${x.date === today() ? 'Today' : nice(x.date)}</b></span><span class="small">${x.days.map(n => 'Day ' + n).join(' + ')}</span></div>`).join('')}
+    ${imp ? '<p class="small" style="color:var(--bad)">That is a lot — consider moving the start date in Me → Settings, or doing a weekend marathon.</p>' : ''}</div>`;
+}
+
 /* ---------------- views ---------------- */
 const V = {};
 V.today = () => {
@@ -418,14 +511,15 @@ V.today = () => {
   const doneToday = DAYS.filter(d => S.days[d.n] && S.days[d.n].done === today()).length;
   const behind = exp - cur + (doneToday && cur > exp ? 0 : 0);
   const d = dayBy(cur);
-  if (doneToday && cur > exp) return doneTodayView(cur);
+  if (doneToday && (cur > exp || pace().doubleDays)) return doneTodayView(cur);
   return dayView(cur, { home: true, behind });
 };
-function statusPill(cur) {
-  const exp = expectedDay(); const diff = exp - cur;
-  if (diff > 0) return `<span class="pill r">⏰ ${diff} day${diff > 1 ? 's' : ''} behind — do ${Math.min(diff + 1, 3)} days today to catch up</span>`;
-  if (diff < 0) return `<span class="pill g">🚀 ${-diff} day${diff < -1 ? 's' : ''} ahead</span>`;
-  return `<span class="pill g">✅ On track</span>`;
+function statusPill() {
+  const p = pace();
+  if (p.doneN >= TOTAL) return `<span class="pill g">🏆 Book finished</span>`;
+  if (p.doubleDays) return `<span class="pill r">⏰ ${p.doubleDays} day${p.doubleDays > 1 ? 's' : ''} behind — catch-up plan below</span>`;
+  if (p.ahead) return `<span class="pill g">🚀 ${p.ahead} day${p.ahead > 1 ? 's' : ''} ahead</span>`;
+  return `<span class="pill g">✅ On track for ${nice(END())}</span>`;
 }
 function heroHtml(cur) {
   const doneN = DAYS.filter(x => isDone(x.n)).length, left = Math.max(0, diffDays(today(), END()));
@@ -440,7 +534,7 @@ function dayView(n, o = {}) {
   // auto-complete review when nothing is due and this is the active day
   if (!ds.steps.review && !dueCards().length && n === currentDay()) { ds.steps.review = today(); save(); }
   const v = $('#view');
-  v.innerHTML = (o.home ? heroHtml(n) + `<div style="margin:-4px 0 12px">${statusPill(n)}</div>` : `<button class="back" onclick="history.back()">← Back</button>`) +
+  v.innerHTML = (o.home ? heroHtml(n) + `<div style="margin:-4px 0 12px">${statusPill()}</div>` + catchUpHtml(pace()) : `<button class="back" onclick="history.back()">← Back</button>`) +
     `<div class="row" style="margin-top:6px"><div class="grow"><div class="small muted">${d.ch ? `Chapter ${d.ch} · ${esc(ch.title || '')}` : 'Review'} · planned for ${nice(dateOf(n))}</div>
      <h1>${esc(d.title)}</h1><p class="sub">${inline(d.sub || '')}</p></div></div>
      <div class="steps">${st.map((s, i) => `<button class="step ${ds.steps[s.k] ? 'done' : ''}" data-step="${s.k}"><div class="ic">${s.ic}</div><div><div class="t">${i + 1}. ${s.t}</div><div class="d">${s.d()}</div></div><div class="chk">${ds.steps[s.k] ? '✅' : '›'}</div></button>`).join('')}</div>
@@ -450,11 +544,12 @@ function dayView(n, o = {}) {
 }
 function doneTodayView(cur) {
   const v = $('#view');
-  v.innerHTML = heroHtml(cur) + `<div class="card center"><div class="big-emoji">🎉</div><h1>Fertig für heute!</h1><p class="sub">You finished today's day. Rest is part of learning — your brain files the words away while you sleep.</p>
+  const p = pace();
+  v.innerHTML = heroHtml(cur) + catchUpHtml(p) + `<div class="card center"><div class="big-emoji">🎉</div><h1>Fertig für heute!</h1><p class="sub">You finished today's day. Rest is part of learning — your brain files the words away while you sleep.</p>
     <div class="steps" style="text-align:left">
       <button class="step" onclick="location.hash='#review'"><div class="ic">🔁</div><div><div class="t">Extra flashcards</div><div class="d">${dueCards().length} due right now</div></div><div class="chk">›</div></button>
       <button class="step" onclick="location.hash='#mistakes'"><div class="ic">🩹</div><div><div class="t">Fix my mistakes</div><div class="d">${Object.keys(S.mistakes).length} exercises in your mistake bank</div></div><div class="chk">›</div></button>
-      <button class="step" onclick="location.hash='#day/${cur}'"><div class="ic">⏩</div><div><div class="t">Start Day ${cur} early</div><div class="d">${esc((dayBy(cur) || {}).title || '')}</div></div><div class="chk">›</div></button>
+      <button class="step" onclick="location.hash='#day/${cur}'"><div class="ic">⏩</div><div><div class="t">${p.doubleDays ? 'Catch-up: do' : 'Start'} Day ${cur} ${p.doubleDays ? 'now' : 'early'}</div><div class="d">${esc((dayBy(cur) || {}).title || '')}</div></div><div class="chk">›</div></button>
     </div></div>`;
 }
 function finishedView() {
@@ -474,9 +569,10 @@ V.day = (n, step) => {
     const v = $('#view');
     const vocab = (d.cards || []).map(cardParts);
     v.innerHTML = `<button class="back" onclick="location.hash='${back}'">← Day ${n}</button><div class="small muted">Day ${n} · ${d.type === 'review' ? 'Recap' : 'Lesson'}</div><h1>${esc(d.title)}</h1>
-      <div class="card lesson">${md(d.learn)}</div>
-      ${vocab.length ? `<div class="card"><h2 style="margin-top:0">🆕 Today's words (${vocab.length})</h2><p class="small muted">Tap to hear. You'll drill these in the next step.</p><div class="vocab">${vocab.map(c => `<div><span class="de" data-say="${esc(c.de)}">${esc(c.de)}</span><span class="en">${esc(c.en)}${c.note ? ' · ' + esc(c.note) : ''}</span></div>`).join('')}</div></div>` : ''}
+      ${lessonWithTries(d)}
+      ${vocab.length ? `<div class="card"><h2 style="margin-top:0">🆕 Today's words (${vocab.length})</h2><p class="small muted">Tap to hear. 🔵 der · 🔴 die · 🟢 das. You'll drill these in the next step.</p><div class="vocab">${vocab.map(c => `<div><span class="de ${gcls(c.de, c.en)}" data-say="${esc(c.de)}">${esc(c.de)}</span><span class="en">${esc(c.en)}${c.note ? ' · ' + esc(c.note) : ''}</span></div>`).join('')}</div></div>` : ''}
       <button class="btn wide gold" id="ldone">I've read it ✓ — next step</button>`;
+    wireTries(v);
     $('#ldone').onclick = () => { markStep(n, 'learn'); go(back); };
     window.scrollTo(0, 0); return;
   }
@@ -487,7 +583,7 @@ V.day = (n, step) => {
   if (step === 'practice') {
     const items = exercisesFor(d);
     return runQuiz({
-      items, back, backLabel: 'Back to Day ' + n,
+      items, back, backLabel: 'Back to Day ' + n, mastery: 5, refill: () => exercisesFor(d),
       onAnswer: (it, ok, retry) => { if (!ok && !retry) { S.mistakes[it.id] = (S.mistakes[it.id] || 0) + 1; save(); } },
       onFinish: r => { dayState(n).score = r.pct; dayState(n).best = Math.max(dayState(n).best || 0, r.pct); markStep(n, 'practice'); }
     });
@@ -525,7 +621,7 @@ function similarity(a, b) {
 }
 
 V.plan = () => {
-  const cur = currentDay(); let html = `<h1>Your plan</h1><p class="sub">${TOTAL} days · ${nice(S.start)} → ${nice(END())} · ~30 min a day. ${statusPill(Math.min(cur, TOTAL))}</p>`;
+  const cur = currentDay(); let html = `<h1>Your plan</h1><p class="sub">${TOTAL} days · ${nice(S.start)} → ${nice(END())} · ~30 min a day. ${statusPill()}</p>`;
   let lastCh = null;
   DAYS.forEach(d => {
     const key = d.ch || 'R' + d.n;
@@ -555,7 +651,7 @@ V.cards = () => {
 };
 const tool = (href, ic, t, d) => `<button class="tool" onclick="location.hash='${href}'"><div class="ic">${ic}</div><div class="grow"><div class="t">${t}</div><div class="d">${d}</div></div><div>›</div></button>`;
 V.review = () => runCards({ list: shuffle(dueCards().slice(0, S.settings.cap)), title: 'Review', back: '#cards', onFinish: () => { const c = currentDay(); if (c <= TOTAL && !dueCards().length) { dayState(c).steps.review = today(); save(); } } });
-V.drill = kind => {
+function drillItems(kind) {
   const chs = learnedChs(); const items = [];
   if (kind === 'verbs') {
     const vs = Object.values(VERBS).filter(v => chs.has(v.ch)); if (!vs.length) { toast('Do a lesson first'); return go('#cards'); }
@@ -569,17 +665,18 @@ V.drill = kind => {
     if (nouns.length < 4) { toast('Learn a few nouns first (Chapter 2)'); return go('#cards'); }
     shuffle(nouns).slice(0, 20).forEach((c, i) => { const [art, ...rest] = c.de.split(' '); items.push({ id: 'a' + i, t: 'a', q: rest.join(' ').replace(/,.*$/, ''), a: art, why: c.en }); });
   }
-  runQuiz({ items, back: '#cards' });
-};
+  return items;
+}
+V.drill = kind => { const items = drillItems(kind); if (!items || !items.length) return; runQuiz({ items, back: '#cards', mastery: 5, refill: () => drillItems(kind) || [] }); };
 V.mistakes = () => {
   const all = allExById(); const items = shuffle(Object.keys(S.mistakes).map(id => all[id]).filter(Boolean)).slice(0, 20);
   if (!items.length) { $('#view').innerHTML = `<div class="card center"><div class="big-emoji">✨</div><h1>Mistake bank is empty</h1><p class="sub">Every exercise you get wrong lands here so you can fix it later.</p><button class="btn" onclick="location.hash='#cards'">Back</button></div>`; return; }
   runQuiz({ items, back: '#cards', onAnswer: (it, ok, retry) => { if (ok && !retry) { delete S.mistakes[it.id]; save(); } } });
 };
 V.mixed = () => {
-  const items = shuffle(DAYS.filter(d => isDone(d.n)).flatMap(dayEx)).slice(0, 15);
+  const all = () => DAYS.filter(d => isDone(d.n)).flatMap(dayEx); const items = shuffle(all()).slice(0, 15);
   if (!items.length) { toast('Finish a day first'); return go('#cards'); }
-  runQuiz({ items, back: '#cards', onAnswer: (it, ok, retry) => { if (!ok && !retry) { S.mistakes[it.id] = (S.mistakes[it.id] || 0) + 1; save(); } } });
+  runQuiz({ items, back: '#cards', mastery: 5, refill: all, onAnswer: (it, ok, retry) => { if (!ok && !retry) { S.mistakes[it.id] = (S.mistakes[it.id] || 0) + 1; save(); } } });
 };
 V.words = () => {
   const v = $('#view');
@@ -588,7 +685,7 @@ V.words = () => {
   const draw = () => {
     const q = fold(($('#ws') || { value: '' }).value);
     const list = rows.filter(r => (filter === 'all' || r.st) && (!q || fold(r.de + ' ' + r.en).includes(q)));
-    $('#wl').innerHTML = list.slice(0, 400).map(r => `<div class="wl"><div><span class="de" data-say="${esc(r.de)}">${esc(r.de)}</span><div class="m">${esc(r.en)} · Kap. ${r.ch}</div></div>${r.st ? `<span class="lvl l${r.st.box <= 1 && r.st.lapses ? 0 : r.st.box >= 5 ? 5 : 3}">${r.st.box >= 5 ? 'strong' : r.st.box >= 3 ? 'ok' : 'learning'}</span>` : '<span class="lvl">not yet</span>'}</div>`).join('') || '<p class="muted">Nothing here yet.</p>';
+    $('#wl').innerHTML = list.slice(0, 400).map(r => `<div class="wl"><div><span class="de ${gcls(r.de, r.en)}" data-say="${esc(r.de)}">${esc(r.de)}</span><div class="m">${esc(r.en)} · Kap. ${r.ch}</div></div>${r.st ? `<span class="lvl l${r.st.box <= 1 && r.st.lapses ? 0 : r.st.box >= 5 ? 5 : 3}">${r.st.box >= 5 ? 'strong' : r.st.box >= 3 ? 'ok' : 'learning'}</span>` : '<span class="lvl">not yet</span>'}</div>`).join('') || '<p class="muted">Nothing here yet.</p>';
   };
   v.innerHTML = `<button class="back" onclick="location.hash='#cards'">← Practice</button><h1>Words</h1>
     <div class="chips"><button data-f="mine" class="on">My deck (${rows.filter(r => r.st).length})</button><button data-f="all">Whole book (${rows.length})</button></div>
@@ -616,6 +713,36 @@ V.grammar = (sub, id) => {
     ${chs.map(c => { const C = COURSE.chapters[c]; const ds = DAYS.filter(d => d.ch === c);
       return `<details class="sheet"><summary><span>Kapitel ${c} · ${esc(C.title)} <span class="muted small">${esc(C.en || '')}</span></span></summary><div class="lesson">
         ${C.sheet ? `<h3>📌 Cheat sheet</h3>${md(C.sheet)}` : ''}<h3>📖 Lessons</h3>${ds.map(d => `<div class="wl"><a href="#grammar/lesson/${d.n}" style="color:inherit">Day ${d.n}: ${esc(d.title)}</a>${isDone(d.n) ? '<span class="lvl l5">done</span>' : ''}</div>`).join('')}</div></details>`; }).join('')}`;
+};
+
+V.progress = () => {
+  const p = pace(), pct = Math.round(p.doneN / TOTAL * 100), shouldPct = Math.round(p.should / TOTAL * 100);
+  const words = Object.keys(CARD_INFO), mine = words.filter(w => S.cards[w]), known = mine.filter(w => S.cards[w].box >= 3), strong = mine.filter(w => S.cards[w].box >= 5);
+  const G = COURSE.grammarMap || [], gAll = G.flatMap(a => a.items), gDone = gAll.filter(([, ds]) => ds.every(isDone)).length;
+  const exT = Object.values(S.log).reduce((a, l) => a + (l.ex || 0), 0), exOk = Object.values(S.log).reduce((a, l) => a + (l.exOk || 0), 0);
+  const acc = exT ? Math.round(exOk / exT * 100) : null;
+  const status = p.doneN >= TOTAL ? ['g', '🏆 You finished the whole book!'] : p.doubleDays ? ['r', `⏰ ${p.doubleDays} day${p.doubleDays > 1 ? 's' : ''} behind`] : p.ahead ? ['g', `🚀 ${p.ahead} day${p.ahead > 1 ? 's' : ''} ahead`] : ['g', '✅ On track'];
+  const meter = (label, val, max, sub) => `<div class="meter"><div class="row"><b class="grow">${label}</b><span>${max ? Math.round(val / max * 100) : 0}%</span></div><div class="bar"><i style="width:${max ? val / max * 100 : 0}%"></i></div><div class="small muted">${sub}</div></div>`;
+  const chs = Object.keys(COURSE.chapters).map(Number).sort((a, b) => a - b);
+  const exam = [66, 67, 68].map(n => dayState(n).best).filter(x => x != null);
+  $('#view').innerHTML = `<h1>Progress</h1><p class="sub">How far you are in <i>Spektrum Deutsch A1+</i> — and whether you'll make it by ${nice(END())}.</p>
+   <div class="card prog-hero"><div class="ring" style="--p:${pct};--s:${shouldPct}"><div><b>${pct}%</b><span>of the book</span></div></div>
+     <div class="grow"><span class="pill ${status[0]}" style="font-size:14px">${status[1]}</span>
+       <p class="small" style="margin:10px 0 4px">${p.doneN} of ${TOTAL} days done · by tonight you should be at <b>${shouldPct}%</b> (Day ${Math.max(1, p.should)}).</p>
+       <p class="small muted" style="margin:0">${p.left ? `${p.left} days of material left, ${p.daysLeft} calendar days until ${nice(END())}.` : 'All material done — keep reviewing your flashcards!'}${p.finish && p.left ? ` At your pace of the last 7 days you'd finish around <b>${nice(p.finish)}</b>.` : ''}</p></div></div>
+   ${catchUpHtml(p)}
+   <div class="card">${meter('📖 Lessons done', p.doneN, TOTAL, `${p.doneN} / ${TOTAL} days`)}
+     ${meter('🧠 Words you know', known.length, words.length, `${known.length} known · ${strong.length} rock-solid · ${mine.length} met · ${words.length} words in the book`)}
+     ${meter('📐 Grammar topics finished', gDone, gAll.length, `${gDone} / ${gAll.length} grammar points from the book's overview`)}
+     <div class="small muted" style="margin-top:8px">✍️ Exercise accuracy: <b>${acc == null ? '—' : acc + '%'}</b>${exT ? ` (${exT} answers)` : ''}${exam.length ? ` · 🎓 Exam practice best: <b>${Math.max(...exam)}%</b>` : ''}</div></div>
+   <h2>Chapter by chapter</h2>
+   <div class="card">${chs.map(c => { const C = COURSE.chapters[c], ds = DAYS.filter(d => d.ch === c), dn = ds.filter(d => isDone(d.n)).length;
+      const cw = words.filter(w => CARD_INFO[w].ch === c), ck = cw.filter(w => S.cards[w] && S.cards[w].box >= 3).length, test = dayState(ds[ds.length - 1].n).best;
+      return `<div class="chrow"><div class="row"><b class="grow">Kap. ${c} · ${esc(C.title)}</b><span class="small">${dn === ds.length ? '✅' : dn + '/' + ds.length + ' days'}</span></div>
+        <div class="bar"><i style="width:${dn / ds.length * 100}%"></i></div><div class="small muted">${ck}/${cw.length} words known${test != null ? ` · test ${test}%` : ''}</div></div>`; }).join('')}</div>
+   <h2>Every grammar point in the book</h2><p class="small muted">From the book's grammar overview. ✅ = you've done the day(s) that teach it. Tap to open the lesson.</p>
+   ${G.map(a => `<details class="sheet" open><summary><span>${esc(a.area)} <span class="muted small">${a.items.filter(([, ds]) => ds.every(isDone)).length}/${a.items.length}</span></span></summary><div>
+     ${a.items.map(([t, ds]) => `<div class="wl"><span>${ds.every(isDone) ? '✅' : ds.some(isDone) ? '🟡' : '⚪'} ${esc(t)}</span><span class="small">${ds.map(n => `<a href="#grammar/lesson/${n}">Day ${n}</a>`).join(', ')}</span></div>`).join('')}</div></details>`).join('')}`;
 };
 
 V.stats = () => {
@@ -667,7 +794,7 @@ function route() {
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   window._enter = null;
   const [name, a, b] = (location.hash.slice(1) || 'today').split('/');
-  const tab = { today: 'today', day: 'today', plan: 'plan', cards: 'cards', review: 'cards', drill: 'cards', mistakes: 'cards', mixed: 'cards', words: 'cards', grammar: 'grammar', stats: 'stats' }[name] || 'today';
+  const tab = { today: 'today', day: 'today', plan: 'plan', cards: 'cards', review: 'cards', drill: 'cards', mistakes: 'cards', mixed: 'cards', words: 'cards', grammar: 'grammar', stats: 'stats', progress: 'progress' }[name] || 'today';
   $$('#tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
   (V[name] || V.today)(a, b);
   $('#streak').textContent = '🔥 ' + streak();
